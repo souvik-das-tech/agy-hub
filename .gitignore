@@ -1,0 +1,9 @@
+# Build output
+app/target/
+dist/
+
+# Built binaries (ship via GitHub Releases instead)
+/AgyHub.exe
+/WebView2Loader.dll
+installer/AgyHub.exe
+installer/WebView2Loader.dll
