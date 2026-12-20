@@ -1,18 +1,17 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod platform;
+use platform::*;
+
 use std::net::{SocketAddr, TcpStream};
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::WindowExtWindows;
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, Window, WindowBuilder};
 use wry::WebViewBuilder;
 
 const PORT: u16 = 4400;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const DEFAULT_NORMAL_W: f64 = 1280.0;
 const DEFAULT_NORMAL_H: f64 = 860.0;
@@ -25,123 +24,6 @@ const LOADING: &str = r#"<html><body style="margin:0;height:100vh;display:flex;f
 <div style="width:46px;height:46px;border:4px solid #2a2d4d;border-top-color:#a56cf0;border-radius:50%;animation:s 1s linear infinite"></div>
 <p style="margin-top:22px;font-size:15px;letter-spacing:.5px">Starting Agy Hub…</p>
 <style>@keyframes s{to{transform:rotate(360deg)}}</style></body></html>"#;
-
-// Minimal Win32 FFI (no extra crates needed)
-#[repr(C)]
-#[derive(Default, Clone, Copy)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-#[repr(C)]
-struct Point {
-    x: i32,
-    y: i32,
-}
-
-#[repr(C)]
-struct Msg {
-    hwnd: isize,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    time: u32,
-    pt: Point,
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn SystemParametersInfoW(ui_action: u32, ui_param: u32, pv_param: *mut Rect, f_win_ini: u32) -> i32;
-    fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
-    fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
-    fn SetLayeredWindowAttributes(hwnd: isize, cr_key: u32, b_alpha: u8, dw_flags: u32) -> i32;
-    fn SetForegroundWindow(hwnd: isize) -> i32;
-    fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
-    fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
-    fn GetMessageW(lp_msg: *mut Msg, hwnd: isize, w_min: u32, w_max: u32) -> i32;
-}
-
-#[link(name = "dwmapi")]
-extern "system" {
-    fn DwmSetWindowAttribute(hwnd: isize, dw_attribute: u32, pv_attribute: *const u32, cb_attribute: u32) -> i32;
-}
-
-const SPI_GETWORKAREA: u32 = 0x0030;
-const GWL_EXSTYLE: i32 = -20;
-const WS_EX_LAYERED: isize = 0x0008_0000;
-const LWA_ALPHA: u32 = 0x0000_0002;
-const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-const DWMWA_BORDER_COLOR: u32 = 34;
-const DWMWA_CAPTION_COLOR: u32 = 35;
-const DWMWA_TEXT_COLOR: u32 = 36;
-const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
-
-const MOD_ALT: u32 = 0x0001;
-const MOD_SHIFT: u32 = 0x0004;
-const MOD_NOREPEAT: u32 = 0x4000;
-const VK_P: u32 = 0x50;
-const VK_T: u32 = 0x54;
-const WM_HOTKEY: u32 = 0x0312;
-const HOTKEY_PIP_ID: i32 = 1;
-const HOTKEY_PIN_ID: i32 = 2;
-
-fn work_area() -> Rect {
-    let mut r = Rect::default();
-    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r, 0) };
-    if ok != 0 && r.right > r.left && r.bottom > r.top {
-        r
-    } else {
-        Rect { left: 0, top: 0, right: 1920, bottom: 1032 }
-    }
-}
-
-fn apply_dark_chrome(hwnd: isize, pip: bool) {
-    unsafe {
-        let dark: u32 = 1;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, 4);
-        let caption: u32 = 0x001A_0E0D; // #0d0e1a in BGR
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, 4);
-        let text: u32 = 0x00FF_D3CF; // #cfd3ff in BGR
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, 4);
-        // Glowing purple border in PiP mode, default native border otherwise
-        let border: u32 = if pip { 0x00F0_6CA5 } else { DWMWA_COLOR_DEFAULT }; // #a56cf0 in BGR
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, 4);
-    }
-}
-
-fn apply_opacity(hwnd: isize, alpha: u8) {
-    unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if alpha >= 255 {
-            if (ex & WS_EX_LAYERED) != 0 {
-                let _ = SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !WS_EX_LAYERED);
-            }
-        } else {
-            if (ex & WS_EX_LAYERED) == 0 {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-            }
-            let _ = SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-        }
-    }
-}
-
-fn bring_to_front(window: &Window) {
-    if window.is_minimized() {
-        window.set_minimized(false);
-    }
-    window.set_focus();
-    unsafe {
-        let _ = SetForegroundWindow(window.hwnd());
-    }
-}
-
-fn data_dir_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("AgyHub")
-}
 
 #[derive(Clone)]
 struct PipConfig {
@@ -298,7 +180,7 @@ impl WindowState {
         let phys_w = (target_w * sf).round() as u32;
         let phys_h = (target_h * sf).round() as u32;
         let margin = (18.0 * sf).round() as i32;
-        let wa = work_area();
+        let wa = work_area(window);
 
         // Rough frame chrome allowance so bottom edge clears the taskbar cleanly
         let frame_h = (44.0 * sf).round() as i32;
@@ -337,8 +219,8 @@ impl WindowState {
         window.set_min_inner_size(Some(LogicalSize::new(300.0, 170.0)));
         window.set_always_on_top(true);
         self.apply_pip_geometry(window);
-        apply_dark_chrome(window.hwnd(), true);
-        apply_opacity(window.hwnd(), OPACITY_LEVELS[self.cfg.opacity_idx]);
+        apply_dark_chrome(window, true);
+        apply_opacity(window, OPACITY_LEVELS[self.cfg.opacity_idx]);
         self.update_title(window);
         bring_to_front(window);
     }
@@ -351,8 +233,8 @@ impl WindowState {
         self.pip = false;
         self.pinned = false;
         window.set_always_on_top(false);
-        apply_opacity(window.hwnd(), 255);
-        apply_dark_chrome(window.hwnd(), false);
+        apply_opacity(window, 255);
+        apply_dark_chrome(&window, false);
         window.set_min_inner_size(Some(LogicalSize::new(400.0, 300.0)));
         if let Some(p) = self.normal_pos {
             window.set_outer_position(p);
@@ -403,7 +285,7 @@ impl WindowState {
 
         // Keep bottom edge anchored like a sleek floating prompt bar
         if let (Some(p), Some(bottom)) = (old_outer, old_bottom) {
-            let wa = work_area();
+            let wa = work_area(window);
             let new_y = (bottom - phys_h as i32).clamp(wa.top, (wa.bottom - 120).max(wa.top));
             window.set_outer_position(PhysicalPosition::new(p.x, new_y));
         }
@@ -413,47 +295,10 @@ impl WindowState {
     fn cycle_opacity(&mut self, window: &Window) {
         self.cfg.opacity_idx = (self.cfg.opacity_idx + 1) % OPACITY_LEVELS.len();
         if self.pip {
-            apply_opacity(window.hwnd(), OPACITY_LEVELS[self.cfg.opacity_idx]);
+            apply_opacity(window, OPACITY_LEVELS[self.cfg.opacity_idx]);
         }
         self.cfg.save();
     }
-}
-
-fn spawn_hotkey_thread(proxy: EventLoopProxy<String>) {
-    std::thread::spawn(move || unsafe {
-        let pip_ok = RegisterHotKey(0, HOTKEY_PIP_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_P) != 0;
-        let pin_ok = RegisterHotKey(0, HOTKEY_PIN_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_T) != 0;
-        if !pip_ok && !pin_ok {
-            return;
-        }
-        let mut msg = Msg {
-            hwnd: 0,
-            message: 0,
-            wparam: 0,
-            lparam: 0,
-            time: 0,
-            pt: Point { x: 0, y: 0 },
-        };
-        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
-            if msg.message == WM_HOTKEY {
-                match msg.wparam as i32 {
-                    HOTKEY_PIP_ID => {
-                        let _ = proxy.send_event("PIP:TOGGLE".into());
-                    }
-                    HOTKEY_PIN_ID => {
-                        let _ = proxy.send_event("PIP:PIN_TOGGLE".into());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if pip_ok {
-            let _ = UnregisterHotKey(0, HOTKEY_PIP_ID);
-        }
-        if pin_ok {
-            let _ = UnregisterHotKey(0, HOTKEY_PIN_ID);
-        }
-    });
 }
 
 fn up() -> bool {
@@ -461,50 +306,10 @@ fn up() -> bool {
     TcpStream::connect_timeout(&a, Duration::from_millis(300)).is_ok()
 }
 
-fn b64(d: &[u8]) -> String {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut o = String::new();
-    for c in d.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        o.push(T[(n >> 18) as usize & 63] as char);
-        o.push(T[(n >> 12) as usize & 63] as char);
-        o.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        o.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    o
-}
-
 fn log(msg: &str) {
     let dir = data_dir_path();
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join("error.log"), msg);
-}
-
-fn start_agy() -> Option<String> {
-    let ps = "$a = Join-Path $env:USERPROFILE '.gemini\\bin\\agy.exe'; if (-not (Test-Path $a)) { $c = Get-Command agy -ErrorAction SilentlyContinue; if ($c) { $a = $c.Source } }; if (-not (Test-Path $a)) { exit 2 }; $p = Start-Process -FilePath $a -ArgumentList '--hub','--hub-port','4400' -WorkingDirectory $env:USERPROFILE -WindowStyle Hidden -PassThru; $p.Id";
-    let utf16: Vec<u8> = ps.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
-    let o = Command::new("powershell")
-        .args(["-NoProfile", "-EncodedCommand", &b64(&utf16)])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
-    if t.is_empty() { None } else { Some(t) }
-}
-
-fn read_token() -> Option<String> {
-    let home = std::env::var("USERPROFILE").ok()?;
-    let t = std::fs::read_to_string(format!(
-        "{home}\\.gemini\\antigravity-cli\\daemon\\hub_{PORT}.json"
-    ))
-    .ok()?;
-    let i = t.find("\"csrfToken\"")?;
-    let rest = &t[i + 11..];
-    let a = rest.find('"')? + 1;
-    let b = rest[a..].find('"')?;
-    Some(rest[a..a + b].to_string())
 }
 
 const INIT_SCRIPT: &str = r#"
@@ -810,13 +615,13 @@ fn main() {
         .with_inner_size(LogicalSize::new(DEFAULT_NORMAL_W, DEFAULT_NORMAL_H))
         .build(&event_loop)
         .unwrap();
-    apply_dark_chrome(window.hwnd(), false);
+    apply_dark_chrome(&window, false);
 
     let mut win_state = WindowState::new(&window);
 
     let data_dir = data_dir_path();
     let mut ctx = wry::WebContext::new(Some(data_dir));
-    let webview = WebViewBuilder::with_web_context(&mut ctx)
+    let builder = WebViewBuilder::with_web_context(&mut ctx)
         .with_html(LOADING)
         .with_initialization_script(INIT_SCRIPT)
         .with_ipc_handler(move |req| {
@@ -830,12 +635,19 @@ fn main() {
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
                 let _ = writeln!(f, "{body}");
             }
-        })
-        .build(&window)
-        .unwrap();
+        });
+
+    #[cfg(windows)]
+    let webview = builder.build(&window).unwrap();
+    #[cfg(unix)]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(window.default_vbox().unwrap()).unwrap()
+    };
 
     // Global hotkeys: Alt+Shift+P (PiP toggle), Alt+Shift+T (Always-on-top toggle)
-    spawn_hotkey_thread(hk_proxy);
+    let _hotkeys = spawn_hotkey_thread(hk_proxy);
 
     // start server in background, then tell the UI thread to load it
     let agy_pid: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -910,10 +722,7 @@ fn main() {
                     win_state.save_current_pip_bounds(&window);
                 }
                 if let Some(pid) = agy_pid.lock().unwrap().as_ref() {
-                    let _ = Command::new("taskkill")
-                        .args(["/F", "/T", "/PID", pid])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .status();
+                    stop_agy(pid);
                 }
                 *flow = ControlFlow::Exit;
             }

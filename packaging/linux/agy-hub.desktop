@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Agy Hub
+Comment=Desktop shell for the Antigravity (agy) hub with a floating PiP prompt
+Exec=agy-hub
+Icon=agy-hub
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=agy-hub
