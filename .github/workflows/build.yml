@@ -23,7 +23,7 @@ jobs:
       - name: Build
         run: cd app && cargo build --release
       - name: Package .deb
-        run: packaging/linux/build-deb.sh "${GITHUB_REF_NAME//[^0-9.]/}"  || packaging/linux/build-deb.sh
+        run: bash packaging/linux/build-deb.sh "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@v4
         with:
           name: agy-hub-linux-deb

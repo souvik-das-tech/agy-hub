@@ -2,7 +2,7 @@
 # Build a .deb from the release binary.  Usage: packaging/linux/build-deb.sh [version]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VERSION="${1:-1.1}"
+VERSION="${1:-1.1}"; [[ "$VERSION" =~ ^[0-9][0-9.]*$ ]] || VERSION=1.1
 ARCH="$(dpkg --print-architecture)"
 BIN="app/target/release/agy-hub"
 [ -x "$BIN" ] || { echo "Build first: (cd app && cargo build --release)"; exit 1; }
