@@ -1,6 +1,6 @@
 # Agy Hub
 
-A lightweight native Windows desktop shell for the **Antigravity CLI (`agy`)** hub UI.
+A lightweight native **Windows and Ubuntu/Linux** desktop shell for the **Antigravity CLI (`agy`)** hub UI.
 It starts the `agy` hub server in the background and shows it in a small WebView2 window,
 with a floating Picture-in-Picture mode for quick prompts.
 
@@ -13,6 +13,7 @@ with a floating Picture-in-Picture mode for quick prompts.
 - **Always on top** (`Alt+Shift+T`).
 - **Adjustable opacity** in PiP mode (100% / 90% / 78%).
 - Dark title bar and a purple glow border in PiP mode.
+- Cross-platform: Windows 10/11 and Ubuntu/Debian (GTK + WebKitGTK).
 - Tiny footprint: Rust + [wry](https://github.com/tauri-apps/wry) / [tao](https://github.com/tauri-apps/tao), ~1 MB executable.
 - Cleans up the background `agy` server when the window closes.
 
@@ -20,15 +21,25 @@ Global hotkeys also have in-app fallbacks if another program has already taken t
 
 ## Requirements
 
+**Windows**
 - Windows 10/11 (x64)
 - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (preinstalled on Windows 11)
+
+**Ubuntu / Debian**
+- Ubuntu 22.04+ (needs `libwebkit2gtk-4.1-0` and `libgtk-3-0`, installed automatically by the `.deb`)
+
+**Both**
 - [Antigravity CLI](https://antigravity.google) installed and signed in. Agy Hub looks for
-  `%USERPROFILE%\.gemini\bin\agy.exe`, then falls back to `agy` on your `PATH`.
+  `agy` in `~/.gemini/bin/` (`%USERPROFILE%\.gemini\bin\agy.exe` on Windows), then on your `PATH`.
 
 ## Install
 
-Download `AgyHub-Setup.exe` from the [Releases](../../releases) page and run it
-(per-user install, no admin rights needed). `AgyHub.exe` and `WebView2Loader.dll` must stay in the same folder if you use the portable files instead.
+Download from the [Releases](../../releases) page.
+
+- **Windows:** run `AgyHub-Setup.exe` (per-user install, no admin rights needed).
+- **Ubuntu/Debian:** `sudo apt install ./agy-hub_*_amd64.deb`, then start **Agy Hub** from the app menu or run `agy-hub`.
+
+For the Windows portable files, `AgyHub.exe` and `WebView2Loader.dll` must stay in the same folder.
 
 ## Usage
 
@@ -37,24 +48,36 @@ Download `AgyHub-Setup.exe` from the [Releases](../../releases) page and run it
 | Toggle Picture-in-Picture | `Alt+Shift+P` |
 | Toggle Always on Top | `Alt+Shift+T` |
 
-Window settings are stored in `%LOCALAPPDATA%\AgyHub`.
+Window settings are stored in `%LOCALAPPDATA%\AgyHub` (Windows) or `~/.local/share/AgyHub` (Linux).
+
+**Linux notes**
+- Global hotkeys work on X11 sessions. On Wayland the compositor blocks them, so use the in-app buttons and shortcuts instead (or log in with "Ubuntu on Xorg").
+- Opacity needs a compositing window manager (the default on GNOME and KDE).
 
 If the window shows *"Agy server could not start"*, make sure `agy` is installed, signed in, and that port `4400` is free.
 
 ## Build from source
 
-Requires [Rust](https://rustup.rs) (stable, MSVC or GNU toolchain on Windows).
+Requires [Rust](https://rustup.rs) (stable).
 
+**Windows**
 ```powershell
 cd app
 cargo build --release
 # output: app\target\release\agy-hub.exe
 ```
 
+**Ubuntu / Debian**
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libx11-dev libxdo-dev pkg-config build-essential
+cd app && cargo build --release
+cd .. && packaging/linux/build-deb.sh   # writes dist/agy-hub_<version>_<arch>.deb
+```
+
 Copy `WebView2Loader.dll` next to the exe if your build produced it separately
 (found under `app\target\release\build\webview2-com-sys-*\out\x64\`).
 
-### Build the installer
+### Build the Windows installer
 
 1. Place `AgyHub.exe` (the built exe) and `WebView2Loader.dll` in `installer/`.
 2. Compile `installer/AgyHub.iss` with [Inno Setup](https://jrsoftware.org/isinfo.php).
@@ -63,8 +86,11 @@ Copy `WebView2Loader.dll` next to the exe if your build produced it separately
 ## Project layout
 
 ```
-app/            Rust source (main.rs), Cargo manifest, build script, icons
-installer/      Inno Setup script
+app/src/            Shared UI/window logic (main.rs)
+app/src/platform/   Per-OS code: windows.rs (Win32), linux.rs (GTK)
+installer/          Windows Inno Setup script
+packaging/linux/    .desktop entry and .deb build script
+.github/workflows/  CI: builds Windows and Linux
 agy.ico/png     App icon
 ```
 
