@@ -34,6 +34,7 @@ extern "system" {
     fn SetForegroundWindow(hwnd: isize) -> i32;
     fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
+    fn GetAsyncKeyState(vk: i32) -> i16;
     fn GetMessageW(lp_msg: *mut Msg, hwnd: isize, w_min: u32, w_max: u32) -> i32;
 }
 
@@ -57,9 +58,11 @@ const MOD_SHIFT: u32 = 0x0004;
 const MOD_NOREPEAT: u32 = 0x4000;
 const VK_P: u32 = 0x50;
 const VK_T: u32 = 0x54;
+const VK_S: u32 = 0x53;
 const WM_HOTKEY: u32 = 0x0312;
 const HOTKEY_PIP_ID: i32 = 1;
 const HOTKEY_PIN_ID: i32 = 2;
+const HOTKEY_TALK_ID: i32 = 3;
 
 pub fn work_area(_window: &Window) -> Rect {
     let mut r = Rect::default();
@@ -122,7 +125,8 @@ pub fn spawn_hotkey_thread(proxy: EventLoopProxy<String>) -> Box<dyn std::any::A
     std::thread::spawn(move || unsafe {
         let pip_ok = RegisterHotKey(0, HOTKEY_PIP_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_P) != 0;
         let pin_ok = RegisterHotKey(0, HOTKEY_PIN_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_T) != 0;
-        if !pip_ok && !pin_ok {
+        let talk_ok = RegisterHotKey(0, HOTKEY_TALK_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_S) != 0;
+        if !pip_ok && !pin_ok && !talk_ok {
             return;
         }
         let mut msg = Msg {
@@ -142,6 +146,14 @@ pub fn spawn_hotkey_thread(proxy: EventLoopProxy<String>) -> Box<dyn std::any::A
                     HOTKEY_PIN_ID => {
                         let _ = proxy.send_event("PIP:PIN_TOGGLE".into());
                     }
+                    HOTKEY_TALK_ID => {
+                        // RegisterHotKey reports only the press, so watch for the release here.
+                        let _ = proxy.send_event("TALK:DOWN".into());
+                        while GetAsyncKeyState(VK_S as i32) < 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        let _ = proxy.send_event("TALK:UP".into());
+                    }
                     _ => {}
                 }
             }
@@ -152,9 +164,15 @@ pub fn spawn_hotkey_thread(proxy: EventLoopProxy<String>) -> Box<dyn std::any::A
         if pin_ok {
             let _ = UnregisterHotKey(0, HOTKEY_PIN_ID);
         }
+        if talk_ok {
+            let _ = UnregisterHotKey(0, HOTKEY_TALK_ID);
+        }
     });
     Box::new(())
 }
+
+/// WebView2 shows its own microphone prompt on first use and remembers the answer.
+pub fn allow_microphone(_webview: &wry::WebView) {}
 
 /// Kill the agy server we started (and its children).
 pub fn stop_agy(pid: &str) {

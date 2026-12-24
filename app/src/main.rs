@@ -341,9 +341,13 @@ const INIT_SCRIPT: &str = r#"
   const ICON_OPACITY = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>';
   const ICON_GRIP = '<svg viewBox="0 0 10 16" width="8" height="13" fill="currentColor"><circle cx="3" cy="3" r="1.15"/><circle cx="7" cy="3" r="1.15"/><circle cx="3" cy="8" r="1.15"/><circle cx="7" cy="8" r="1.15"/><circle cx="3" cy="13" r="1.15"/><circle cx="7" cy="13" r="1.15"/></svg>';
 
+  const ICON_MIC = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/></svg>';
+
   let host = null;
   let shadow = null;
   let bar = null;
+  let btnTalk = null;
+  let btnPtt = null;
   let btnPip = null;
   let btnPin = null;
   let btnCompact = null;
@@ -371,7 +375,7 @@ const INIT_SCRIPT: &str = r#"
     }
     const p = loadPos();
     const maxTop = Math.max(8, window.innerHeight - 40);
-    const maxRight = Math.max(8, window.innerWidth - 96);
+    const maxRight = Math.max(8, window.innerWidth - 165);
     bar.style.top = Math.min(Math.max(8, p.top), maxTop) + 'px';
     bar.style.right = Math.min(Math.max(8, p.right), maxRight) + 'px';
   }
@@ -477,6 +481,17 @@ const INIT_SCRIPT: &str = r#"
         color: #fff;
         box-shadow: 0 0 10px rgba(165, 108, 240, 0.35);
       }
+      button.talk { touch-action: none; }
+      button.talk.rec {
+        background: #e5484d;
+        color: #fff;
+        animation: talk 1.1s ease-in-out infinite;
+      }
+      button.talk.err { background: rgba(245, 166, 35, 0.5); color: #fff; }
+      @keyframes talk {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(229, 72, 77, 0.6); }
+        50% { box-shadow: 0 0 0 5px rgba(229, 72, 77, 0); }
+      }
       .op-lbl {
         font-variant-numeric: tabular-nums;
         letter-spacing: -0.2px;
@@ -490,6 +505,29 @@ const INIT_SCRIPT: &str = r#"
     grip.className = 'grip';
     grip.title = 'Drag to move floating button';
     grip.innerHTML = ICON_GRIP;
+
+    btnTalk = document.createElement('button');
+    btnTalk.type = 'button';
+    btnTalk.className = 'talk';
+    btnTalk.innerHTML = ICON_MIC;
+    btnTalk.title = TALK_TITLE;
+    btnTalk.setAttribute('aria-label', 'Push to talk');
+    btnTalk.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      btnTalk.setPointerCapture(e.pointerId);
+      talkDown('pointer');
+    });
+    btnTalk.addEventListener('mousedown', e => e.preventDefault()); // keep the prompt focused
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      btnTalk.addEventListener(t, () => talkUp('pointer'));
+    }
+
+    btnPtt = document.createElement('button');
+    btnPtt.type = 'button';
+    btnPtt.textContent = 'PTT';
+    btnPtt.addEventListener('click', e => { e.stopPropagation(); setPtt(!live.ptt); });
+    renderPtt();
 
     btnPip = document.createElement('button');
     btnPip.type = 'button';
@@ -512,7 +550,7 @@ const INIT_SCRIPT: &str = r#"
     btnOpacity.appendChild(lblOpacity);
     btnOpacity.addEventListener('click', e => { e.stopPropagation(); send('PIP:OPACITY_CYCLE'); });
 
-    bar.append(grip, btnOpacity, btnCompact, btnPin, btnPip);
+    bar.append(grip, btnTalk, btnPtt, btnOpacity, btnCompact, btnPin, btnPip);
     shadow.append(style, bar);
     document.body.appendChild(host);
 
@@ -531,7 +569,7 @@ const INIT_SCRIPT: &str = r#"
     grip.addEventListener('pointermove', e => {
       if (!dragging) return;
       const top = Math.min(Math.max(8, startTop + (e.clientY - startY)), Math.max(8, window.innerHeight - 40));
-      const right = Math.min(Math.max(8, startRight - (e.clientX - startX)), Math.max(8, window.innerWidth - 96));
+      const right = Math.min(Math.max(8, startRight - (e.clientX - startX)), Math.max(8, window.innerWidth - 165));
       bar.style.top = top + 'px';
       bar.style.right = right + 'px';
     });
@@ -545,6 +583,172 @@ const INIT_SCRIPT: &str = r#"
     render();
     send('PIP:READY');
   }
+
+  // Push to talk: holds the hub's own dictation button "down". The hub does the recording and
+  // transcription and puts the text in the prompt; nothing is sent until the user presses Enter.
+  const TALK_TITLE = 'Hold to talk (Alt+Shift+S)';
+  const TALK_TAIL_MS = 250;      // keep recording briefly after release so the last word is not cut
+  const TALK_NO_CHAT_MS = 1000;  // give up quickly on pages without a prompt box
+  const TALK_READY_MS = 20000;   // the hub hides its mic while finishing the previous transcription
+  const TALK_START_MS = 30000;   // wait for the mic to open (first use shows a permission prompt)
+  const talk = { src: null, phase: 'idle', at: 0, timer: 0 };
+
+  function hubMic() {
+    const all = [...document.querySelectorAll(
+      'button[data-tooltip-id="input-send-button-record-tooltip"], button[aria-label="Record voice memo"], button[aria-label="Stop recording"]')]
+      .filter(b => b.getBoundingClientRect().width > 0);
+    return all.find(hubRecording) || all[all.length - 1] || null;
+  }
+
+  function hubRecording(b) {
+    return b.getAttribute('aria-label') === 'Stop recording' || b.classList.contains('bg-red-500');
+  }
+
+  function hasPrompt() {
+    return [...document.querySelectorAll('[contenteditable="true"], textarea')]
+      .some(el => el.getBoundingClientRect().width > 40);
+  }
+
+  function talkEnd(error) {
+    clearInterval(talk.timer);
+    talk.timer = 0;
+    talk.src = null;
+    talk.phase = 'idle';
+    if (btnTalk) {
+      btnTalk.classList.remove('active', 'rec');
+      if (error) {
+        btnTalk.classList.add('err');
+        btnTalk.title = error;
+        setTimeout(() => { btnTalk.classList.remove('err'); btnTalk.title = TALK_TITLE; }, 2500);
+      }
+    }
+  }
+
+  function talkTick() {
+    const now = Date.now();
+    const mic = hubMic();
+    const rec = !!mic && hubRecording(mic);
+    if (btnTalk) btnTalk.classList.toggle('rec', rec);
+
+    if (talk.src) {
+      if (rec) {
+        talk.phase = 'rec';
+      } else if (talk.phase === 'rec') {
+        talkEnd(); // the hub stopped by itself
+      } else if (talk.phase === 'idle') {
+        if (mic && !mic.disabled) {
+          talk.phase = 'starting';
+          talk.at = now;
+          mic.click();
+        } else if (now - talk.at > (hasPrompt() ? TALK_READY_MS : TALK_NO_CHAT_MS)) {
+          talkEnd('Voice input is not available here. Open a chat first.');
+        }
+      } else if (now - talk.at > TALK_START_MS) {
+        talkEnd('Microphone did not start. Check the microphone permission.');
+      }
+      return;
+    }
+    // Released: stop once recording has actually begun, or give up.
+    if (rec) {
+      if (now - talk.at >= TALK_TAIL_MS) { mic.click(); talkEnd(); }
+    } else if (talk.phase !== 'starting' || now - talk.at > TALK_START_MS) {
+      talkEnd();
+    }
+  }
+
+  // Live (Voice mode) push to talk: while PTT is on, the call's mic stays muted except while
+  // talking. Only the mic is muted; the call and the agent's voice carry on. The hub sends
+  // silence while muted, so it still notices the end of a sentence.
+  const PTT_KEY = 'agy_live_ptt_v1';
+  const live = { ptt: false, src: null, releasedAt: 0, inCall: false, manual: false };
+  try { live.ptt = localStorage.getItem(PTT_KEY) === '1'; } catch (e) {}
+
+  function liveMute() {
+    return document.querySelector('[data-testid="voice-mute-button"], [data-testid="voice-dock-mute"]');
+  }
+
+  function renderPtt() {
+    if (!btnPtt) return;
+    btnPtt.classList.toggle('active', live.ptt);
+    btnPtt.setAttribute('aria-pressed', String(live.ptt));
+    btnPtt.title = live.ptt
+      ? 'Live push to talk: ON. Mic is muted in Live until you hold Alt+Shift+S or the mic button'
+      : 'Live push to talk: OFF. Mic stays open in Live';
+  }
+
+  function setPtt(on) {
+    live.ptt = on;
+    live.manual = false;
+    try { localStorage.setItem(PTT_KEY, on ? '1' : '0'); } catch (e) {}
+    renderPtt();
+    const b = liveMute();
+    if (on) liveSync();
+    else if (b && b.getAttribute('aria-pressed') === 'true') b.click();
+  }
+
+  function liveSync() {
+    const b = liveMute();
+    if (!b) {
+      if (live.inCall && btnTalk) btnTalk.classList.remove('rec');
+      live.inCall = false;
+      return;
+    }
+    if (!live.inCall) { live.inCall = true; live.manual = false; }
+    if (!live.ptt || live.manual) return;
+    const talking = !!live.src || Date.now() - live.releasedAt < TALK_TAIL_MS;
+    if ((b.getAttribute('aria-pressed') === 'true') === talking) b.click();
+    if (btnTalk) btnTalk.classList.toggle('rec', talking);
+  }
+  setInterval(liveSync, 100);
+
+  // Respect a manual click on the hub's own mute button until the next push.
+  window.addEventListener('click', e => {
+    const b = e.isTrusted && liveMute();
+    if (b && b.contains(e.target)) live.manual = true;
+  }, true);
+
+  function talkDown(src) {
+    if (talk.src || live.src) return;
+    if (liveMute()) {
+      if (!live.ptt) return; // mic is already open in Live
+      live.src = src;
+      live.manual = false;
+      liveSync();
+      return;
+    }
+    if (src === 'global') send('TALK:FRONT'); // dictation: show the prompt being filled
+    talk.src = src;
+    talk.phase = 'idle';
+    talk.at = Date.now();
+    if (btnTalk) btnTalk.classList.add('active');
+    if (!talk.timer) talk.timer = setInterval(talkTick, 50);
+    talkTick();
+  }
+
+  function talkUp(src) {
+    if (live.src === src) {
+      live.src = null;
+      live.releasedAt = Date.now();
+      setTimeout(liveSync, TALK_TAIL_MS);
+      return;
+    }
+    if (talk.src !== src) return;
+    talk.src = null;
+    talk.at = Date.now();
+    if (btnTalk) btnTalk.classList.remove('active');
+  }
+
+  window.__agyTalk = down => down ? talkDown('global') : talkUp('global');
+
+  // If the user works the hub's mic button directly, leave that recording alone.
+  window.addEventListener('click', e => {
+    const mic = talk.timer && e.isTrusted && hubMic();
+    if (mic && mic.contains(e.target)) talkEnd();
+  }, true);
+  window.addEventListener('keyup', e => {
+    if (e.code === 'KeyS' || e.key === 'Alt' || e.key === 'Shift') talkUp('key');
+  }, true);
+  window.addEventListener('blur', () => talkUp('key'));
 
   window.__agyPipSync = function(next) {
     if (!next) return;
@@ -577,6 +781,7 @@ const INIT_SCRIPT: &str = r#"
       const k = (e.key || '').toLowerCase();
       if (k === 'p') { e.preventDefault(); e.stopPropagation(); send('PIP:TOGGLE'); }
       else if (k === 't') { e.preventDefault(); e.stopPropagation(); send('PIP:PIN_TOGGLE'); }
+      else if (e.code === 'KeyS') { e.preventDefault(); e.stopPropagation(); if (!e.repeat) talkDown('key'); }
     }
   }, true);
 
@@ -626,7 +831,7 @@ fn main() {
         .with_initialization_script(INIT_SCRIPT)
         .with_ipc_handler(move |req| {
             let body = req.body();
-            if body.starts_with("PIP:") {
+            if body.starts_with("PIP:") || body == "TALK:FRONT" {
                 let _ = ipc_proxy.send_event(body.to_string());
                 return;
             }
@@ -646,7 +851,10 @@ fn main() {
         builder.build_gtk(window.default_vbox().unwrap()).unwrap()
     };
 
-    // Global hotkeys: Alt+Shift+P (PiP toggle), Alt+Shift+T (Always-on-top toggle)
+    allow_microphone(&webview);
+
+    // Global hotkeys: Alt+Shift+P (PiP toggle), Alt+Shift+T (Always-on-top toggle),
+    // Alt+Shift+S (hold to talk)
     let _hotkeys = spawn_hotkey_thread(hk_proxy);
 
     // start server in background, then tell the UI thread to load it
@@ -705,6 +913,17 @@ fn main() {
                 "PIP:OPACITY_CYCLE" => {
                     win_state.cycle_opacity(&window);
                     let _ = webview.evaluate_script(&win_state.sync_js(false));
+                }
+                "TALK:FRONT" => {
+                    if !window.is_focused() {
+                        bring_to_front(&window);
+                    }
+                }
+                "TALK:DOWN" => {
+                    let _ = webview.evaluate_script("window.__agyTalk&&window.__agyTalk(true)");
+                }
+                "TALK:UP" => {
+                    let _ = webview.evaluate_script("window.__agyTalk&&window.__agyTalk(false)");
                 }
                 "PIP:READY" => {
                     let _ = webview.evaluate_script(&win_state.sync_js(false));

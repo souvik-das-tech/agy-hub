@@ -73,11 +73,18 @@ pub fn spawn_hotkey_thread(proxy: EventLoopProxy<String>) -> Box<dyn std::any::A
     let pin = HotKey::new(mods, Code::KeyT);
     let _ = manager.register(pip);
     let _ = manager.register(pin);
-    let (pip_id, pin_id) = (pip.id(), pin.id());
+    let talk = HotKey::new(mods, Code::KeyS);
+    let _ = manager.register(talk);
+    let (pip_id, pin_id, talk_id) = (pip.id(), pin.id(), talk.id());
 
     std::thread::spawn(move || {
         let rx = GlobalHotKeyEvent::receiver();
         while let Ok(ev) = rx.recv() {
+            if ev.id == talk_id {
+                let down = ev.state == HotKeyState::Pressed;
+                let _ = proxy.send_event(if down { "TALK:DOWN" } else { "TALK:UP" }.into());
+                continue;
+            }
             if ev.state != HotKeyState::Pressed {
                 continue;
             }
@@ -89,6 +96,35 @@ pub fn spawn_hotkey_thread(proxy: EventLoopProxy<String>) -> Box<dyn std::any::A
         }
     });
     Box::new(manager)
+}
+
+/// WebKitGTK has media capture off and denies permission requests unless the app handles them.
+/// Allow audio-only capture, and only while the hub page itself is loaded.
+pub fn allow_microphone(webview: &wry::WebView) {
+    use webkit2gtk::glib::Cast;
+    use webkit2gtk::{
+        PermissionRequestExt, SettingsExt, UserMediaPermissionRequest,
+        UserMediaPermissionRequestExt, WebViewExt,
+    };
+    use wry::WebViewExtUnix;
+
+    let view = webview.webview();
+    if let Some(settings) = WebViewExt::settings(&view) {
+        settings.set_enable_media_stream(true);
+    }
+    view.connect_permission_request(|view, req| {
+        let Some(media) = req.downcast_ref::<UserMediaPermissionRequest>() else {
+            return false;
+        };
+        let hub = format!("http://localhost:{}/", crate::PORT);
+        let on_hub = view.uri().is_some_and(|u| u.starts_with(&hub));
+        if on_hub && media.is_for_audio_device() && !media.is_for_video_device() {
+            req.allow();
+        } else {
+            req.deny();
+        }
+        true
+    });
 }
 
 fn find_agy() -> Option<PathBuf> {

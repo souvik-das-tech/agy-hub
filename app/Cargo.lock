@@ -16,6 +16,7 @@ dependencies = [
  "gtk",
  "image",
  "tao",
+ "webkit2gtk",
  "winresource",
  "wry",
 ]
